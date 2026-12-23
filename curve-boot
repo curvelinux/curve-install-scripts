@@ -7,7 +7,7 @@
 set -eu
 
 PROG="curve-boot"
-VERSION="0.6.9"
+VERSION="0.6.10"
 
 _selfdir=$(cd -- "$(dirname -- "$0")" && pwd -P)
 HELPER="${CURVE_BOOT_HELPER:-/usr/lib/curve-install-scripts/curve-boot-helper}"
@@ -728,6 +728,13 @@ if [ "$OPT_MODE" = "efi" ]; then
 	write_limine_efi_conf "$EFI_SUB/limine.conf" "$OPT_BOOT_ID" "$KERNEL_BASE" "$INITRD_NAME" "$CMDLINE" "$UCODE_IMGS"
 	if [ -f "${OPT_EFI_DIR%/}/limine.conf" ]; then
 		write_limine_efi_conf "${OPT_EFI_DIR%/}/limine.conf" "$OPT_BOOT_ID" "$KERNEL_BASE" "$INITRD_NAME" "$CMDLINE" "$UCODE_IMGS"
+	fi
+	if [ ! -f "${OPT_EFI_DIR%/}/EFI/BOOT/BOOTX64.EFI" ]; then
+		mkdir -p "${OPT_EFI_DIR%/}/EFI/BOOT"
+		cp -f "$LIMINE_SHARE/BOOTX64.EFI" "${OPT_EFI_DIR%/}/EFI/BOOT/BOOTX64.EFI"
+		if [ ! -f "${OPT_EFI_DIR%/}/limine.conf" ]; then
+			write_limine_efi_conf "${OPT_EFI_DIR%/}/limine.conf" "$OPT_BOOT_ID" "$KERNEL_BASE" "$INITRD_NAME" "$CMDLINE" "$UCODE_IMGS"
+		fi
 	fi
 	note "installed UEFI Limine files to $EFI_SUB"
 

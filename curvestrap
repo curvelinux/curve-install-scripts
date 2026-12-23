@@ -7,12 +7,13 @@
 set -eu
 
 PROG="curvestrap"
-VERSION="0.6.9"
+VERSION="0.6.10"
 
 DEFAULT_MIRROR='https://huggingface.co/datasets/curvelinux/curve-bin/resolve/main/packages/$arch'
 
 BASE_CORE_PKGS="filesystem lovelibc curio oksh oksh-completion credere credere-awk credere-diff \
 runit runit-curve skalibs mdevd plugd repoc ca-certificates libcurl openssl libretls openntpd \
+dhcpcd wpa_supplicant curvenet \
 opendoas libarchive zlib zstd bzip2 xz lz4 expat ncurses libedit less ee mandoc iana-etc \
 tzdata libcap libuuid ext4tools orsync"
 
@@ -20,7 +21,7 @@ BASE_DEVEL_PKGS="llvm clang lld lldb compiler-rt libc++ libunwind cmake meson bm
 samurai byacc om4 flex slibtool pkgconf linux-api-headers python perl libelf \
 libffi bc file msgc"
 
-GUI_CORE_PKGS="seatd dbus mesa wlroots curvewm curve-shell curve-themes frost-icon-theme foot fuzzel yserver st dmenu \
+GUI_CORE_PKGS="seatd dbus ly mesa wlroots curvewm curve-shell curve-themes frost-icon-theme foot fuzzel yserver st dmenu \
 dejavu-fonts pebble-fonts xkeyboard-config dhcpcd wpa_supplicant curvenet opendoas sudo ee mg \
 grim slurp wlr-randr xdg-utils"
 

@@ -22,7 +22,7 @@
 #include <unistd.h>
 #include <uuid/uuid.h>
 
-#define CFDISK_VERSION "0.6.9"
+#define CFDISK_VERSION "0.6.10"
 #define MAX_GPT_PARTS 128
 #define MAX_MBR_PARTS 4
 #define MAX_ROWS 256

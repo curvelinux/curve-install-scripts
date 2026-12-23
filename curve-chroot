@@ -7,7 +7,7 @@
 set -eu
 
 PROG="curve-chroot"
-VERSION="0.6.9"
+VERSION="0.6.10"
 
 NL="
 "
