@@ -10,7 +10,7 @@
 set -eu
 
 PROG="repoc-extra"
-VERSION="0.6.10"
+VERSION="0.6.11"
 
 DEFAULT_URL="https://gitlab.com/curvelinux/extra"
 DEFAULT_BIN_URL="https://huggingface.co/datasets/curvelinux/extra-bin"
@@ -93,7 +93,7 @@ Options:
   -c, --config <file>   Override repoc configuration file (default: /etc/repoc.conf)
   -u, --url <url>       Override extra source recipe URL (default: $DEFAULT_URL)
   -f, --force           Reinstall/rebuild even if the package is already up to date
-  -y, --noconfirm       Pass --noconfirm to repoc during installation
+  -y, --noconfirm       Do not ask for confirmation before installing or building
   --nocheck             Skip PKGBUILD check() phase during repoc-build
   -h, --help            Display this usage summary and exit
   -V, --version         Display version information and exit
@@ -1217,16 +1217,34 @@ download_verified_bin() {
 	printf '%s\n' "$_dvb_dest"
 }
 
+confirm_transaction() {
+	_ct_prompt=$1
+	if [ "$NOCONFIRM" -eq 1 ]; then
+		return 0
+	fi
+	printf '%s' "$_ct_prompt" >&2
+	if ! IFS= read -r _ct_ans; then
+		printf '\n' >&2
+		note "transaction cancelled"
+		return 1
+	fi
+	case "$_ct_ans" in
+	""|y|Y|yes|YES|Yes)
+		return 0
+		;;
+	*)
+		note "transaction cancelled"
+		return 1
+		;;
+	esac
+}
+
 flush_bin_batch() {
 	_batch_files=$1
 	[ -n "$_batch_files" ] || return 0
 	note "installing signed prebuilt extra package(s)"
 	# shellcheck disable=SC2086
-	if [ "$NOCONFIRM" -eq 1 ]; then
-		run_as_root repoc --config "$INSTALL_BIN_CONF" -U --noconfirm $_batch_files
-	else
-		run_as_root repoc --config "$INSTALL_BIN_CONF" -U $_batch_files
-	fi
+	run_as_root repoc --config "$INSTALL_BIN_CONF" -U --noconfirm $_batch_files
 }
 
 do_build_or_install() {
@@ -1275,29 +1293,98 @@ do_build_or_install() {
 	done
 
 	_core_list=$(cat "$WORK_TMP/core_deps")
+	_bin_pkgs=$(awk -F '	' '$1 == "bin" { printf "%s ", $2 }' "$WORK_TMP/extra_plan")
+	_src_pkgs=$(awk -F '	' '$1 == "src" { printf "%s ", $2 }' "$WORK_TMP/extra_plan")
 
-	if [ -n "$_core_list" ]; then
-		note "installing core dependencies: $(printf '%s' "$_core_list" | tr '\n' ' ')"
-		# shellcheck disable=SC2086
-		if [ "$NOCONFIRM" -eq 1 ]; then
-			run_as_root repoc --config "$REPOC_CONF" -S --needed --noconfirm $_core_list
-		else
-			run_as_root repoc --config "$REPOC_CONF" -S --needed $_core_list
-		fi
-	fi
-
-	if [ ! -s "$WORK_TMP/extra_plan" ]; then
+	if [ -z "$_core_list" ] && [ ! -s "$WORK_TMP/extra_plan" ]; then
 		note "nothing to install"
 		return 0
 	fi
 
-	_bin_pkgs=$(awk -F '	' '$1 == "bin" { printf "%s ", $2 }' "$WORK_TMP/extra_plan")
-	_src_pkgs=$(awk -F '	' '$1 == "src" { printf "%s ", $2 }' "$WORK_TMP/extra_plan")
+	if [ -n "$_src_pkgs" ]; then
+		command -v repoc-build >/dev/null 2>&1 || die "repoc-build is not installed"
+	fi
+
+	# Print a single transaction summary before installing core deps,
+	# downloading any extra binaries, or building source recipes.
+	printf '\n' >&2
+	if [ -n "$_core_list" ]; then
+		_core_cnt=0
+		_core_disp=""
+		for _cp in $_core_list; do
+			_core_cnt=$((_core_cnt + 1))
+			_core_disp="$_core_disp${_core_disp:+ }$_cp"
+		done
+		printf 'Core packages (%d): %s\n' "$_core_cnt" "$_core_disp" >&2
+	fi
+	if [ -n "$_bin_pkgs" ]; then
+		_bin_cnt=0
+		_bin_disp=""
+		for _bp in $_bin_pkgs; do
+			_bin_cnt=$((_bin_cnt + 1))
+			_bver=""
+			if _brow=$(lookup_bin_row "$BIN_MANIFEST" "$_bp" 2>/dev/null); then
+				_bv=$(printf '%s\n' "$_brow" | awk -F '	' '{print $2}')
+				_br=$(printf '%s\n' "$_brow" | awk -F '	' '{print $3}')
+				[ -n "$_bv" ] && _bver="${_bv}-${_br}"
+			fi
+			if [ -z "$_bver" ] && _irow=$(lookup_index_row "$INDEX_FILE" "$_bp" 2>/dev/null); then
+				_iv=$(printf '%s\n' "$_irow" | awk -F '	' '{print $2}')
+				_ir=$(printf '%s\n' "$_irow" | awk -F '	' '{print $3}')
+				[ -n "$_iv" ] && _bver="${_iv}-${_ir}"
+			fi
+			if [ -n "$_bver" ]; then
+				_bin_disp="$_bin_disp${_bin_disp:+ }${_bp}-${_bver}"
+			else
+				_bin_disp="$_bin_disp${_bin_disp:+ }${_bp}"
+			fi
+		done
+		printf 'Prebuilt extra-bin packages (%d): %s\n' "$_bin_cnt" "$_bin_disp" >&2
+	fi
+	if [ -n "$_src_pkgs" ]; then
+		_src_cnt=0
+		_src_disp=""
+		for _sp in $_src_pkgs; do
+			_src_cnt=$((_src_cnt + 1))
+			_sver=""
+			if _irow=$(lookup_index_row "$INDEX_FILE" "$_sp" 2>/dev/null); then
+				_iv=$(printf '%s\n' "$_irow" | awk -F '	' '{print $2}')
+				_ir=$(printf '%s\n' "$_irow" | awk -F '	' '{print $3}')
+				[ -n "$_iv" ] && _sver="${_iv}-${_ir}"
+			fi
+			if [ -n "$_sver" ]; then
+				_src_disp="$_src_disp${_src_disp:+ }${_sp}-${_sver}"
+			else
+				_src_disp="$_src_disp${_src_disp:+ }${_sp}"
+			fi
+		done
+		printf 'Source recipes to build (%d): %s\n' "$_src_cnt" "$_src_disp" >&2
+	fi
+	printf '\n' >&2
+
+	if [ "$CMD" = "build" ]; then
+		_prompt=":: Proceed with build? [Y/n] "
+	else
+		_prompt=":: Proceed with installation? [Y/n] "
+	fi
+	if ! confirm_transaction "$_prompt"; then
+		return 1
+	fi
+
+	if [ -n "$_core_list" ]; then
+		note "installing core dependencies: $(printf '%s' "$_core_list" | tr '\n' ' ')"
+		# shellcheck disable=SC2086
+		run_as_root repoc --config "$REPOC_CONF" -S --needed --noconfirm $_core_list
+	fi
+
+	if [ ! -s "$WORK_TMP/extra_plan" ]; then
+		return 0
+	fi
+
 	if [ -n "$_bin_pkgs" ]; then
 		note "prebuilt extra-bin plan: $_bin_pkgs"
 	fi
 	if [ -n "$_src_pkgs" ]; then
-		command -v repoc-build >/dev/null 2>&1 || die "repoc-build is not installed"
 		note "source build order: $_src_pkgs"
 	fi
 
@@ -1357,11 +1444,7 @@ do_build_or_install() {
 		if [ "$CMD" = "install" ]; then
 			note "installing built package(s) for $_epkg"
 			# shellcheck disable=SC2086
-			if [ "$NOCONFIRM" -eq 1 ]; then
-				run_as_root repoc --config "$INSTALL_CONF" -U --noconfirm $_built_files
-			else
-				run_as_root repoc --config "$INSTALL_CONF" -U $_built_files
-			fi
+			run_as_root repoc --config "$INSTALL_CONF" -U --noconfirm $_built_files
 			sync_user_build_log
 		else
 			for _pf in $_plist; do

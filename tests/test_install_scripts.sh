@@ -53,9 +53,9 @@ assert_not_contains() {
 
 for tool in curvestrap curve-chroot genfstab curve-boot mkinitramfs sv-enable sv-disable repoc-extra cfdisk; do
 	out=$("$REPO_DIR/$tool" --version)
-	assert_contains "$out" "$tool 0.6.10" "$tool --version"
+	assert_contains "$out" "$tool 0.6.11" "$tool --version"
 	out=$("$REPO_DIR/$tool" -V)
-	assert_contains "$out" "$tool 0.6.10" "$tool -V"
+	assert_contains "$out" "$tool 0.6.11" "$tool -V"
 	out=$("$REPO_DIR/$tool" --help)
 	assert_contains "$out" "usage: $tool" "$tool --help"
 	out=$("$REPO_DIR/$tool" -h)
@@ -864,8 +864,10 @@ EOSI
 		[ -n "$siglvl" ] || { echo "missing LocalFileSigLevel" >&2; exit 1; }
 		shift
 		files=""
+		nc=0
 		for a in "$@"; do
 			case "$a" in
+			--noconfirm) nc=1 ;;
 			-*) ;;
 			*)
 				files="$files $a"
@@ -877,6 +879,7 @@ EOSI
 			esac
 		done
 		printf 'REPOC_U SIG=%s%s\n' "$siglvl" "$files" >> "$RE_LOG"
+		[ "$nc" -eq 1 ] && printf 'REPOC_U_NOCONFIRM\n' >> "$RE_LOG"
 		exit 0
 		;;
 	*) shift ;;
@@ -979,7 +982,7 @@ _nset_ln=$(grep -n "^BUILD nvidia-settings$" "$RE_LOG" | cut -d: -f1)
 
 : > "$RE_LOG"
 re_bld=$(PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
-	"$REPO_DIR/repoc-extra" -C "$RE_CACHE" -c "$RE_CONF" -u "file://$RE_REPO" --no-bin build gmake)
+	"$REPO_DIR/repoc-extra" -C "$RE_CACHE" -c "$RE_CONF" -u "file://$RE_REPO" --no-bin build --noconfirm gmake)
 assert_contains "$re_bld" "gmake-4.4.1-1-x86_64.pkg.tar.zst" "repoc-extra build outputs package path"
 assert_not_contains "$(cat "$RE_LOG")" "REPOC_U" "repoc-extra build does not invoke repoc -U"
 
@@ -1336,6 +1339,92 @@ re_cl_flat=$(cat "$RE_CURL_LOG")
 assert_contains "$re_cl_flat" "https://mirror.example.invalid/curve-extra/-/raw/main/index.tsv" "repoc-extra tries GitLab raw path first for non-HF HTTPS mirror"
 assert_contains "$re_cl_flat" "https://mirror.example.invalid/curve-extra/index.tsv" "repoc-extra falls back to flat HTTP mirror path on 404"
 [ -f "$RE_FLAT_CACHE/index.tsv" ] && pass "repoc-extra flat HTTP mirror sync succeeded" || fail "repoc-extra flat HTTP mirror sync succeeded"
+
+# ---- 8d. repoc-extra upfront confirmation before download regression tests ----
+
+# Ensure manifest includes a core dep (libevent-2.1.so=7-64 -> libevent) on git so both repoc -S and repoc -U are exercised.
+RE_CFM_CACHE="$TMP/re-cfm-cache"
+mkdir -p "$RE_CFM_CACHE"
+cp "$RE_HTTPS_CACHE/index.tsv" "$RE_CFM_CACHE/index.tsv"
+{
+	printf 'pkgname\tpkgver\tpkgrel\tfilename\tsha256\tdepends\tprovides\n'
+	printf 'git\t2.50.1\t1\tgit-2.50.1-1-x86_64.pkg.tar.zst\t%s\tlovelibc libcurl expat openssl pcre2 zlib libevent-2.1.so=7-64\t\n' \
+		"$(re_sha "$RE_HF_LOCAL/resolve/main/packages/x86_64/git-2.50.1-1-x86_64.pkg.tar.zst")"
+} > "$RE_CFM_CACHE/extra-bin-manifest.tsv"
+printf 'https://huggingface.co/datasets/curvelinux/extra-bin\n' > "$RE_CFM_CACHE/extra-bin-manifest.url"
+
+# 1) Declining ('n') exits non-zero AND performs ZERO downloads and ZERO repoc -S / -U calls
+: > "$RE_CURL_LOG"
+: > "$RE_LOG"
+set +e
+re_decl_out=$(printf 'n\n' | env -u REPOC_EXTRA_URL -u REPOC_EXTRA_BIN_URL PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_CFM_CACHE" -c "$RE_CONF" install git 2>&1)
+re_decl_rc=$?
+set -e
+[ "$re_decl_rc" -ne 0 ] && pass "repoc-extra install exits non-zero when user declines ('n')" || fail "repoc-extra install exits non-zero when user declines ('n')"
+assert_contains "$re_decl_out" "Core packages (1): libevent" "repoc-extra prints core package summary before prompting"
+assert_contains "$re_decl_out" "Prebuilt extra-bin packages (1): git-2.50.1-1" "repoc-extra prints extra-bin summary before prompting"
+assert_contains "$re_decl_out" ":: Proceed with installation? [Y/n] " "repoc-extra prints upfront installation confirmation prompt"
+assert_contains "$re_decl_out" "transaction cancelled" "repoc-extra reports cancelled transaction on 'n'"
+[ ! -s "$RE_CURL_LOG" ] && pass "repoc-extra decline ('n') performs ZERO binary downloads" || fail "repoc-extra decline ('n') performs ZERO binary downloads (got: $(cat "$RE_CURL_LOG"))"
+[ ! -s "$RE_LOG" ] && pass "repoc-extra decline ('n') performs ZERO repoc -S / -U calls" || fail "repoc-extra decline ('n') performs ZERO repoc -S / -U calls (got: $(cat "$RE_LOG"))"
+[ ! -e "$RE_CFM_CACHE/binpkg/git-2.50.1-1-x86_64.pkg.tar.zst" ] && pass "repoc-extra decline ('n') leaves binpkg cache untouched" || fail "repoc-extra decline ('n') leaves binpkg cache untouched"
+
+# 2) EOF on stdin exits non-zero with ZERO downloads and ZERO repoc calls
+: > "$RE_CURL_LOG"
+: > "$RE_LOG"
+set +e
+re_eof_out=$(env -u REPOC_EXTRA_URL -u REPOC_EXTRA_BIN_URL PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_CFM_CACHE" -c "$RE_CONF" install git </dev/null 2>&1)
+re_eof_rc=$?
+set -e
+[ "$re_eof_rc" -ne 0 ] && pass "repoc-extra install exits non-zero on EOF" || fail "repoc-extra install exits non-zero on EOF"
+[ ! -s "$RE_CURL_LOG" ] && [ ! -s "$RE_LOG" ] && pass "repoc-extra EOF performs ZERO downloads and ZERO repoc calls" || fail "repoc-extra EOF performs ZERO downloads and ZERO repoc calls"
+
+# 3) Accepting ('y') prompts ONCE before downloading, downloads packages, and invokes repoc -S/-U with --noconfirm
+: > "$RE_CURL_LOG"
+: > "$RE_LOG"
+re_yes_out=$(printf 'y\n' | env -u REPOC_EXTRA_URL -u REPOC_EXTRA_BIN_URL PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_CFM_CACHE" -c "$RE_CONF" install git 2>&1)
+assert_contains "$re_yes_out" ":: Proceed with installation? [Y/n] " "repoc-extra accept ('y') prompts upfront"
+_p_cnt=$(printf '%s\n' "$re_yes_out" | grep -c ":: Proceed with installation?")
+[ "$_p_cnt" -eq 1 ] && pass "repoc-extra accept ('y') prompts exactly ONCE" || fail "repoc-extra accept ('y') prompts exactly ONCE (got $_p_cnt)"
+assert_contains "$(cat "$RE_CURL_LOG")" "git-2.50.1-1-x86_64.pkg.tar.zst" "repoc-extra accept ('y') downloads binary after confirmation"
+assert_contains "$(cat "$RE_LOG")" "REPOC_S -S --needed --noconfirm libevent" "repoc-extra accept ('y') passes --noconfirm to repoc -S"
+assert_contains "$(cat "$RE_LOG")" "REPOC_U SIG=Required $RE_CFM_CACHE/binpkg/git-2.50.1-1-x86_64.pkg.tar.zst" "repoc-extra accept ('y') installs binary via repoc -U"
+assert_contains "$(cat "$RE_LOG")" "REPOC_U_NOCONFIRM" "repoc-extra accept ('y') passes --noconfirm to repoc -U"
+
+# 4) Accepting with empty Enter (default Y) proceeds and invokes repoc -U --noconfirm
+rm -f "$RE_CFM_CACHE/binpkg/git-2.50.1-1-x86_64.pkg.tar.zst"*
+: > "$RE_CURL_LOG"
+: > "$RE_LOG"
+re_ent_out=$(printf '\n' | env -u REPOC_EXTRA_URL -u REPOC_EXTRA_BIN_URL PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_CFM_CACHE" -c "$RE_CONF" install git 2>&1)
+assert_contains "$re_ent_out" ":: Proceed with installation? [Y/n] " "repoc-extra default Enter prompts upfront"
+assert_contains "$(cat "$RE_CURL_LOG")" "git-2.50.1-1-x86_64.pkg.tar.zst" "repoc-extra default Enter downloads binary"
+assert_contains "$(cat "$RE_LOG")" "REPOC_U_NOCONFIRM" "repoc-extra default Enter invokes repoc -U --noconfirm"
+
+# 5) Passing -y / --noconfirm skips the prompt completely
+rm -f "$RE_CFM_CACHE/binpkg/git-2.50.1-1-x86_64.pkg.tar.zst"*
+: > "$RE_CURL_LOG"
+: > "$RE_LOG"
+re_nc_out=$(env -u REPOC_EXTRA_URL -u REPOC_EXTRA_BIN_URL PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_CFM_CACHE" -c "$RE_CONF" install -y git </dev/null 2>&1)
+assert_not_contains "$re_nc_out" ":: Proceed with installation?" "repoc-extra -y skips confirmation prompt"
+assert_contains "$(cat "$RE_CURL_LOG")" "git-2.50.1-1-x86_64.pkg.tar.zst" "repoc-extra -y downloads binary without prompting"
+assert_contains "$(cat "$RE_LOG")" "REPOC_U_NOCONFIRM" "repoc-extra -y invokes repoc -U --noconfirm"
+
+# 6) build command prompts with ':: Proceed with build? [Y/n] ' and cancels cleanly on 'n'
+: > "$RE_LOG"
+set +e
+re_bdecl_out=$(printf 'n\n' | env -u REPOC_EXTRA_URL -u REPOC_EXTRA_BIN_URL PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_CFM_CACHE" -c "$RE_CONF" build gmake 2>&1)
+re_bdecl_rc=$?
+set -e
+[ "$re_bdecl_rc" -ne 0 ] && pass "repoc-extra build exits non-zero when user declines ('n')" || fail "repoc-extra build exits non-zero when user declines ('n')"
+assert_contains "$re_bdecl_out" "Source recipes to build (1): gmake-4.4.1-1" "repoc-extra build prints source summary before prompting"
+assert_contains "$re_bdecl_out" ":: Proceed with build? [Y/n] " "repoc-extra build prompts with build message"
+[ ! -s "$RE_LOG" ] && pass "repoc-extra build decline ('n') performs ZERO build/repoc calls" || fail "repoc-extra build decline ('n') performs ZERO build/repoc calls"
 
 printf '\nSummary: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -7,7 +7,7 @@
 set -eu
 
 PROG="curvestrap"
-VERSION="0.6.10"
+VERSION="0.6.11"
 
 DEFAULT_MIRROR='https://huggingface.co/datasets/curvelinux/curve-bin/resolve/main/packages/$arch'
 
