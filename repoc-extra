@@ -10,7 +10,7 @@
 set -eu
 
 PROG="repoc-extra"
-VERSION="0.6.11"
+VERSION="0.6.12"
 
 DEFAULT_URL="https://gitlab.com/curvelinux/extra"
 DEFAULT_BIN_URL="https://huggingface.co/datasets/curvelinux/extra-bin"
@@ -76,10 +76,12 @@ Face (extra-bin) with seamless fallback to GitLab source recipes
 Commands:
   sync                  Fetch GitLab extra recipe index and Hugging Face extra-bin manifest via HTTPS
   list                  List all available extra recipes
+  groups [group]...     List package groups with counts, or members of specific group(s) (-Sg)
   search <pattern>...   Search extra recipes by name, version, or license
   info <pkg>...         Show recipe metadata, binary status, and dependencies
-  build <pkg>...        Fetch and compile extra recipes from source locally
-  install <pkg>...      Install signed prebuilt extra binaries (or compile from source)
+  build <pkg|group>...  Fetch and compile extra recipes (or group members) from source locally
+  install <pkg|group>...
+                        Install signed prebuilt extra binaries (or compile from source)
 
 Meta-aliases:
   nvidia                Expands to: nvidia-open nvidia-modprobe nvidia-utils nvidia-settings
@@ -301,7 +303,7 @@ expand_aliases() {
 	done
 }
 
-# Convert an extra.db tar.zst/tar archive into 7-column manifest.tsv format.
+# Convert an extra.db tar.zst/tar archive into 8-column manifest.tsv format.
 db_to_manifest() {
 	_dbfile=$1
 	_out=$2
@@ -336,12 +338,12 @@ db_to_manifest() {
 					pver = parts[1]
 					for (i = 2; i < n; i++) pver = pver "-" parts[i]
 				}
-				printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name, pver, prel, fname, sha, deps, provs
+				printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name, pver, prel, fname, sha, deps, provs, grps
 			}
-			name = ""; ver = ""; fname = ""; sha = ""; deps = ""; provs = ""
+			name = ""; ver = ""; fname = ""; sha = ""; deps = ""; provs = ""; grps = ""
 		}
 		BEGIN {
-			print "pkgname\tpkgver\tpkgrel\tfilename\tsha256\tdepends\tprovides"
+			print "pkgname\tpkgver\tpkgrel\tfilename\tsha256\tdepends\tprovides\tgroups"
 			sect = ""
 		}
 		/^%[A-Z0-9_]+%$/ {
@@ -362,6 +364,7 @@ db_to_manifest() {
 			else if (sect == "%SHA256SUM%") sha = $0
 			else if (sect == "%DEPENDS%") deps = (deps == "" ? $0 : deps " " $0)
 			else if (sect == "%PROVIDES%") provs = (provs == "" ? $0 : provs " " $0)
+			else if (sect == "%GROUPS%") grps = (grps == "" ? $0 : grps " " $0)
 		}
 		END { flush() }
 	' > "$_out"
@@ -740,6 +743,89 @@ do_list() {
 	awk -F '	' 'NR > 1 && NF >= 4 { printf "%-28s %-18s %s\n", $1, $2 "-" $3, $4 }' "$_idx"
 }
 
+# Build $WORK_TMP/groups.tsv containing deduplicated "group<TAB>pkgname" pairs
+# from index.tsv column 7 (if present) and manifest.tsv / extra.db column 8.
+load_groups_map() {
+	_g_idx=$1
+	ensure_work_tmp
+	_g_out="$WORK_TMP/groups.tsv"
+	_g_raw="$WORK_TMP/groups.raw"
+	: > "$_g_raw"
+
+	if [ -n "$_g_idx" ] && [ -r "$_g_idx" ]; then
+		awk -F '	' '
+			NR > 1 && NF >= 7 && $7 != "" {
+				n = split($7, arr, /[[:space:]]+/)
+				for (i = 1; i <= n; i++) {
+					if (arr[i] != "") printf "%s\t%s\n", arr[i], $1
+				}
+			}
+		' "$_g_idx" >> "$_g_raw"
+	fi
+
+	_g_man="$BIN_MANIFEST"
+	if [ -z "$_g_man" ]; then
+		_g_rc=$(pick_read_cache)
+		[ -r "$_g_rc/extra-bin-manifest.tsv" ] && _g_man="$_g_rc/extra-bin-manifest.tsv"
+	fi
+	if [ -n "$_g_man" ] && [ -r "$_g_man" ]; then
+		awk -F '	' '
+			NR > 1 && NF >= 8 && $8 != "" {
+				n = split($8, arr, /[[:space:]]+/)
+				for (i = 1; i <= n; i++) {
+					if (arr[i] != "") printf "%s\t%s\n", arr[i], $1
+				}
+			}
+		' "$_g_man" >> "$_g_raw"
+	fi
+
+	if [ -s "$_g_raw" ]; then
+		sort -u "$_g_raw" > "$_g_out"
+	else
+		: > "$_g_out"
+	fi
+	rm -f "$_g_raw"
+}
+
+group_members() {
+	_gm_name=$1
+	[ -s "$WORK_TMP/groups.tsv" ] || return 1
+	_gm_out=$(awk -F '	' -v g="$_gm_name" '$1 == g { print $2 }' "$WORK_TMP/groups.tsv")
+	if [ -n "$_gm_out" ]; then
+		printf '%s\n' "$_gm_out"
+		return 0
+	fi
+	return 1
+}
+
+do_groups() {
+	_idx=$(ensure_index)
+	ensure_work_tmp
+	ensure_bin_manifest
+	load_groups_map "$_idx"
+
+	if [ $# -eq 0 ]; then
+		if [ ! -s "$WORK_TMP/groups.tsv" ]; then
+			note "no package groups found"
+			return 0
+		fi
+		awk -F '	' '{ cnt[$1]++ } END { for (g in cnt) printf "%s\t%d\n", g, cnt[g] }' \
+			"$WORK_TMP/groups.tsv" | sort | awk -F '	' '{ printf "%-28s %d\n", $1, $2 }'
+		return 0
+	fi
+
+	_dg_found=0
+	for _dg_g in "$@"; do
+		if _dg_mems=$(group_members "$_dg_g"); then
+			_dg_found=1
+			printf '%s\n' "$_dg_mems" | awk -v g="$_dg_g" '{ printf "%s %s\n", g, $0 }'
+		else
+			warn "group '$_dg_g' not found"
+		fi
+	done
+	[ "$_dg_found" -eq 1 ] || return 1
+}
+
 do_search() {
 	[ $# -gt 0 ] || die_usage "search requires at least one pattern"
 	_idx=$(ensure_index)
@@ -823,6 +909,7 @@ do_info() {
 					else if (k == "url" && url == "") url = v
 					else if (k == "arch") arch = add(arch, v)
 					else if (k == "license") lic = add(lic, v)
+					else if (k == "groups") grps = add(grps, v)
 					else if (k == "depends") deps = add(deps, v)
 					else if (k == "makedepends") mdeps = add(mdeps, v)
 				}
@@ -833,6 +920,7 @@ do_info() {
 					printf "URL             : %s\n", (url != "" ? url : "None")
 					printf "Architecture    : %s\n", (arch != "" ? arch : "x86_64")
 					printf "Licenses        : %s\n", (lic != "" ? lic : "None")
+					printf "Groups          : %s\n", (grps != "" ? grps : "None")
 					printf "Depends On      : %s\n", (deps != "" ? deps : "None")
 					printf "Make Depends    : %s\n", (mdeps != "" ? mdeps : "None")
 					printf "Prebuilt Binary : %s\n", bstat
@@ -1277,14 +1365,29 @@ do_build_or_install() {
 
 	load_core_providers
 	load_extra_providers
+	load_groups_map "$INDEX_FILE"
 
 	_targets=$(expand_aliases "$@")
 	_resolved_targets=""
 	for _t in $_targets; do
-		if _ep=$(extra_provider_for "$_t" "$_t"); then
+		if lookup_index_row "$INDEX_FILE" "$_t" >/dev/null 2>&1; then
+			_resolved_targets="$_resolved_targets${_resolved_targets:+ }$_t"
+		elif _gmems=$(group_members "$_t"); then
+			_gcnt=0
+			_glist=""
+			for _gm in $_gmems; do
+				if lookup_index_row "$INDEX_FILE" "$_gm" >/dev/null 2>&1; then
+					_gcnt=$((_gcnt + 1))
+					_glist="$_glist${_glist:+ }$_gm"
+					_resolved_targets="$_resolved_targets${_resolved_targets:+ }$_gm"
+				fi
+			done
+			[ "$_gcnt" -gt 0 ] || die "group '$_t' has no installable recipes in extra index"
+			note "expanding group '$_t' to $_gcnt package(s): $_glist"
+		elif _ep=$(extra_provider_for "$_t" "$_t"); then
 			_resolved_targets="$_resolved_targets${_resolved_targets:+ }$_ep"
 		else
-			die "recipe '$_t' not found in extra index (try '$PROG sync' or '$PROG search $_t')"
+			die "recipe or group '$_t' not found in extra index (try '$PROG sync' or '$PROG groups')"
 		fi
 	done
 
@@ -1471,6 +1574,14 @@ while [ $# -gt 0 ]; do
 		usage
 		exit 0
 		;;
+	-Sg|--groups)
+		if [ -z "$CMD" ]; then
+			CMD="groups"
+		else
+			POS_ARGS="$POS_ARGS${POS_ARGS:+	}$1"
+		fi
+		shift
+		;;
 	-V|--version)
 		printf '%s %s\n' "$PROG" "$VERSION"
 		exit 0
@@ -1579,6 +1690,9 @@ sync)
 list)
 	[ $# -eq 0 ] || die_usage "list takes no arguments"
 	do_list
+	;;
+groups)
+	do_groups "$@"
 	;;
 search)
 	do_search "$@"

@@ -100,6 +100,14 @@ binary repository into the local cache.
 .It Cm list
 List every recipe recorded in the cached
 .Pa index.tsv .
+.It Cm groups Op Ar group ...
+List all package groups with member counts, or list the packages belonging to
+the specified group(s).
+Can also be invoked with the
+.Fl Sg
+or
+.Fl -groups
+alias.
 .It Cm search Ar pattern ...
 Perform a case-insensitive substring search across recipe names, versions,
 and license identifiers.

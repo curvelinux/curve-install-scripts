@@ -53,9 +53,9 @@ assert_not_contains() {
 
 for tool in curvestrap curve-chroot genfstab curve-boot mkinitramfs sv-enable sv-disable repoc-extra cfdisk; do
 	out=$("$REPO_DIR/$tool" --version)
-	assert_contains "$out" "$tool 0.6.11" "$tool --version"
+	assert_contains "$out" "$tool 0.6.12" "$tool --version"
 	out=$("$REPO_DIR/$tool" -V)
-	assert_contains "$out" "$tool 0.6.11" "$tool -V"
+	assert_contains "$out" "$tool 0.6.12" "$tool -V"
 	out=$("$REPO_DIR/$tool" --help)
 	assert_contains "$out" "usage: $tool" "$tool --help"
 	out=$("$REPO_DIR/$tool" -h)
@@ -1425,6 +1425,114 @@ set -e
 assert_contains "$re_bdecl_out" "Source recipes to build (1): gmake-4.4.1-1" "repoc-extra build prints source summary before prompting"
 assert_contains "$re_bdecl_out" ":: Proceed with build? [Y/n] " "repoc-extra build prompts with build message"
 [ ! -s "$RE_LOG" ] && pass "repoc-extra build decline ('n') performs ZERO build/repoc calls" || fail "repoc-extra build decline ('n') performs ZERO build/repoc calls"
+
+# --- repoc-extra package groups tests ---
+RE_GRP_CACHE="$TMP/re-grp-cache"
+RE_GRP_GL="$TMP/re-grp-gl"
+RE_GRP_HF="$TMP/re-grp-hf"
+mkdir -p "$RE_GRP_CACHE" "$RE_GRP_GL/-/raw/main" "$RE_GRP_HF/resolve/main/packages/x86_64"
+
+# Build a small extra.db with %GROUPS% for extra.db fallback testing
+RE_GRP_DBWORK="$TMP/re-grp-dbwork"
+mkdir -p "$RE_GRP_DBWORK/alpha-1.0-1" "$RE_GRP_DBWORK/beta-2.0-1" "$RE_GRP_DBWORK/solo-1.0-1"
+printf '%%FILENAME%%\nalpha-1.0-1-x86_64.pkg.tar.zst\n\n%%NAME%%\nalpha\n\n%%VERSION%%\n1.0-1\n\n%%SHA256SUM%%\n1111111111111111111111111111111111111111111111111111111111111111\n\n%%GROUPS%%\ndesktop\ntools\n\n%%DEPENDS%%\nlovelibc\n' > "$RE_GRP_DBWORK/alpha-1.0-1/desc"
+printf '%%FILENAME%%\nbeta-2.0-1-x86_64.pkg.tar.zst\n\n%%NAME%%\nbeta\n\n%%VERSION%%\n2.0-1\n\n%%SHA256SUM%%\n2222222222222222222222222222222222222222222222222222222222222222\n\n%%GROUPS%%\ndesktop\n\n%%DEPENDS%%\nlovelibc\n' > "$RE_GRP_DBWORK/beta-2.0-1/desc"
+printf '%%FILENAME%%\nsolo-1.0-1-x86_64.pkg.tar.zst\n\n%%NAME%%\nsolo\n\n%%VERSION%%\n1.0-1\n\n%%SHA256SUM%%\n3333333333333333333333333333333333333333333333333333333333333333\n\n%%GROUPS%%\ntools\n\n%%DEPENDS%%\nlovelibc\n' > "$RE_GRP_DBWORK/solo-1.0-1/desc"
+tar -cf "$RE_GRP_HF/resolve/main/packages/x86_64/extra.db" -C "$RE_GRP_DBWORK" alpha-1.0-1 beta-2.0-1 solo-1.0-1
+
+# Create dummy binpkgs for install expansion test
+printf 'fake-alpha' > "$RE_GRP_HF/resolve/main/packages/x86_64/alpha-1.0-1-x86_64.pkg.tar.zst"
+printf 'VALID_SIG\n' > "$RE_GRP_HF/resolve/main/packages/x86_64/alpha-1.0-1-x86_64.pkg.tar.zst.sig"
+printf 'fake-beta' > "$RE_GRP_HF/resolve/main/packages/x86_64/beta-2.0-1-x86_64.pkg.tar.zst"
+printf 'VALID_SIG\n' > "$RE_GRP_HF/resolve/main/packages/x86_64/beta-2.0-1-x86_64.pkg.tar.zst.sig"
+_alpha_sha=$(re_sha "$RE_GRP_HF/resolve/main/packages/x86_64/alpha-1.0-1-x86_64.pkg.tar.zst")
+_beta_sha=$(re_sha "$RE_GRP_HF/resolve/main/packages/x86_64/beta-2.0-1-x86_64.pkg.tar.zst")
+
+# 1) 7-column index.tsv with groups column
+{
+	printf 'pkgbase\tpkgver\tpkgrel\tlicense\tpath\tpkgbuild_sha256\tgroups\n'
+	printf 'alpha\t1.0\t1\tMIT\talpha/PKGBUILD\t0000\tdesktop tools\n'
+	printf 'beta\t2.0\t1\tMIT\tbeta/PKGBUILD\t0000\tdesktop\n'
+	printf 'solo\t1.0\t1\tMIT\tsolo/PKGBUILD\t0000\ttools\n'
+	printf 'tools\t0.1\t1\tMIT\ttools/PKGBUILD\t0000\t\n'
+} > "$RE_GRP_GL/-/raw/main/index.tsv"
+{
+	printf 'pkgname\tpkgver\tpkgrel\tfilename\tsha256\tdepends\tprovides\tgroups\n'
+	printf 'alpha\t1.0\t1\talpha-1.0-1-x86_64.pkg.tar.zst\t%s\tlovelibc\t\tdesktop tools\n' "$_alpha_sha"
+	printf 'beta\t2.0\t1\tbeta-2.0-1-x86_64.pkg.tar.zst\t%s\tlovelibc\t\tdesktop\n' "$_beta_sha"
+	printf 'solo\t1.0\t1\tsolo-1.0-1-x86_64.pkg.tar.zst\t%s\tlovelibc\t\ttools\n' "$_beta_sha"
+	printf 'tools\t0.1\t1\talpha-1.0-1-x86_64.pkg.tar.zst\t%s\tlovelibc\t\t\n' "$_alpha_sha"
+} > "$RE_GRP_HF/resolve/main/packages/x86_64/manifest.tsv"
+
+# Sync with 7-col index.tsv + 8-col manifest.tsv
+env PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_GRP_CACHE" -c "$RE_CONF" -u "file://$RE_GRP_GL" --bin-url "file://$RE_GRP_HF" sync >/dev/null 2>&1
+re_gl_all=$(env PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_GRP_CACHE" -c "$RE_CONF" groups 2>&1)
+assert_contains "$re_gl_all" "desktop" "repoc-extra groups lists desktop"
+assert_contains "$re_gl_all" "tools" "repoc-extra groups lists tools"
+assert_contains "$(printf '%s\n' "$re_gl_all" | awk '$1 == "desktop" { print $2 }')" "2" "repoc-extra groups reports count 2 for desktop"
+assert_contains "$(printf '%s\n' "$re_gl_all" | awk '$1 == "tools" { print $2 }')" "2" "repoc-extra groups reports count 2 for tools"
+
+# -Sg alias lists members of a specific group
+re_sg_desk=$(env PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_GRP_CACHE" -c "$RE_CONF" -Sg desktop 2>&1)
+assert_contains "$re_sg_desk" "desktop alpha" "repoc-extra -Sg desktop includes alpha"
+assert_contains "$re_sg_desk" "desktop beta" "repoc-extra -Sg desktop includes beta"
+
+# Missing group returns non-zero
+set +e
+re_sg_miss=$(env PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_GRP_CACHE" -c "$RE_CONF" groups nonexistent 2>&1)
+re_sg_miss_rc=$?
+set -e
+[ "$re_sg_miss_rc" -ne 0 ] && pass "repoc-extra groups nonexistent exits non-zero" || fail "repoc-extra groups nonexistent exits non-zero"
+
+# Group expansion in install shows unified plan and prompts ONCE before downloading
+: > "$RE_LOG"
+set +e
+re_ginst_decl=$(printf 'n\n' | env PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_GRP_CACHE" -c "$RE_CONF" -u "file://$RE_GRP_GL" --bin-url "file://$RE_GRP_HF" install desktop 2>&1)
+re_ginst_decl_rc=$?
+set -e
+[ "$re_ginst_decl_rc" -ne 0 ] && pass "repoc-extra install group exits non-zero when declined" || fail "repoc-extra install group exits non-zero when declined"
+assert_contains "$re_ginst_decl" "expanding group 'desktop' to 2 package(s): alpha beta" "repoc-extra install expands group desktop"
+assert_contains "$re_ginst_decl" "Prebuilt extra-bin packages (2): alpha-1.0-1 beta-2.0-1" "repoc-extra install group prints unified plan"
+[ ! -s "$RE_LOG" ] && pass "repoc-extra install group decline performs ZERO repoc calls" || fail "repoc-extra install group decline performs ZERO repoc calls"
+
+: > "$RE_LOG"
+re_ginst_yes=$(printf 'y\n' | env PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_GRP_CACHE" -c "$RE_CONF" -u "file://$RE_GRP_GL" --bin-url "file://$RE_GRP_HF" install desktop 2>&1)
+_gp_cnt=$(printf '%s\n' "$re_ginst_yes" | grep -c ":: Proceed with installation?")
+[ "$_gp_cnt" -eq 1 ] && pass "repoc-extra install group prompts exactly ONCE" || fail "repoc-extra install group prompts exactly ONCE (got $_gp_cnt)"
+assert_contains "$(cat "$RE_LOG")" "alpha-1.0-1-x86_64.pkg.tar.zst" "repoc-extra install group installs alpha"
+assert_contains "$(cat "$RE_LOG")" "beta-2.0-1-x86_64.pkg.tar.zst" "repoc-extra install group installs beta"
+
+# Exact package name takes precedence over group name (matching repoc resolve.c)
+: > "$RE_LOG"
+re_exact=$(printf 'n\n' | env PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_GRP_CACHE" -c "$RE_CONF" -u "file://$RE_GRP_GL" --bin-url "file://$RE_GRP_HF" install tools 2>&1 || true)
+assert_not_contains "$re_exact" "expanding group 'tools'" "repoc-extra prefers exact pkgname 'tools' over group 'tools'"
+assert_contains "$re_exact" "Prebuilt extra-bin packages (1): tools-0.1-1" "repoc-extra resolves exact pkgname 'tools'"
+
+# 2) Backwards compatibility: 6-column index.tsv + extra.db %GROUPS% fallback (no manifest.tsv)
+RE_GRP2_CACHE="$TMP/re-grp2-cache"
+RE_GRP2_GL="$TMP/re-grp2-gl"
+RE_GRP2_HF="$TMP/re-grp2-hf"
+mkdir -p "$RE_GRP2_CACHE" "$RE_GRP2_GL/-/raw/main" "$RE_GRP2_HF/resolve/main/packages/x86_64"
+{
+	printf 'pkgbase\tpkgver\tpkgrel\tlicense\tpath\tpkgbuild_sha256\n'
+	printf 'alpha\t1.0\t1\tMIT\talpha/PKGBUILD\t0000\n'
+	printf 'beta\t2.0\t1\tMIT\tbeta/PKGBUILD\t0000\n'
+	printf 'solo\t1.0\t1\tMIT\tsolo/PKGBUILD\t0000\n'
+} > "$RE_GRP2_GL/-/raw/main/index.tsv"
+cp "$RE_GRP_HF/resolve/main/packages/x86_64/extra.db" "$RE_GRP2_HF/resolve/main/packages/x86_64/extra.db"
+env PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_GRP2_CACHE" -c "$RE_CONF" -u "file://$RE_GRP2_GL" --bin-url "file://$RE_GRP2_HF" sync >/dev/null 2>&1
+re_db_grps=$(env PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_GRP2_CACHE" -c "$RE_CONF" groups tools 2>&1)
+assert_contains "$re_db_grps" "tools alpha" "repoc-extra reads %GROUPS% from extra.db with 6-col index.tsv (alpha)"
+assert_contains "$re_db_grps" "tools solo" "repoc-extra reads %GROUPS% from extra.db with 6-col index.tsv (solo)"
 
 printf '\nSummary: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
