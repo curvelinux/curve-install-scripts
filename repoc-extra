@@ -383,10 +383,38 @@ sync_bin_manifest_to() {
 			mv "$_sm_tmpman" "$_sm_dest"
 			return 0
 			;;
+		"pkgname	pkgver	arch	filename	size	sha256"*)
+			_sm_norm="$WORK_TMP/manifest.tsv.norm"
+			if awk -F '	' '
+				BEGIN {
+					OFS = "\t"
+					print "pkgname", "pkgver", "pkgrel", "filename", "sha256"
+				}
+				NR == 1 { next }
+				NF >= 6 && $1 != "" && $2 != "" && $4 != "" && $6 != "" {
+					ver = $2
+					pver = ver
+					prel = "1"
+					n = split(ver, parts, "-")
+					if (n >= 2) {
+						prel = parts[n]
+						pver = parts[1]
+						for (i = 2; i < n; i++) pver = pver "-" parts[i]
+					}
+					print $1, pver, prel, $4, $6
+				}
+			' "$_sm_tmpman" > "$_sm_norm"; then
+				rm -f "$_sm_tmpman"
+				chmod 0644 "$_sm_norm"
+				mv "$_sm_norm" "$_sm_dest"
+				return 0
+			fi
+			rm -f "$_sm_tmpman" "$_sm_norm"
+			warn "failed to normalize extra-bin manifest.tsv; falling back to extra.db"
+			;;
 		*)
 			rm -f "$_sm_tmpman"
-			warn "fetched extra-bin manifest.tsv has unexpected header"
-			return 1
+			warn "fetched extra-bin manifest.tsv has unexpected header; falling back to extra.db"
 			;;
 		esac
 	fi

@@ -1534,5 +1534,48 @@ re_db_grps=$(env PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
 assert_contains "$re_db_grps" "tools alpha" "repoc-extra reads %GROUPS% from extra.db with 6-col index.tsv (alpha)"
 assert_contains "$re_db_grps" "tools solo" "repoc-extra reads %GROUPS% from extra.db with 6-col index.tsv (solo)"
 
+# 3) 6-column Hugging Face manifest.tsv header normalization (including hyphenated pkgnames/versions)
+RE_HF6_CACHE="$TMP/re-hf6-cache"
+RE_HF6_GL="$TMP/re-hf6-gl"
+RE_HF6_HF="$TMP/re-hf6-hf"
+mkdir -p "$RE_HF6_CACHE" "$RE_HF6_GL/-/raw/main" "$RE_HF6_HF/resolve/main/packages/x86_64"
+{
+	printf 'pkgbase\tpkgver\tpkgrel\tlicense\tpath\tpkgbuild_sha256\tgroups\n'
+	printf '7zip\t25.01\t2\tLGPL-2.1\t7zip/PKGBUILD\t0000\t\n'
+	printf 'my-cool-pkg\t1.2.3-rc1\t4\tMIT\tmy-cool-pkg/PKGBUILD\t0000\t\n'
+} > "$RE_HF6_GL/-/raw/main/index.tsv"
+{
+	printf 'pkgname\tpkgver\tarch\tfilename\tsize\tsha256\n'
+	printf '7zip\t25.01-2\tx86_64\t7zip-25.01-2-x86_64.pkg.tar.zst\t1062048\ta84d24959d10420736e840c20253797f996d298d2a09b71ae92af45fd23fd8f1\n'
+	printf 'my-cool-pkg\t1.2.3-rc1-4\tx86_64\tmy-cool-pkg-1.2.3-rc1-4-x86_64.pkg.tar.zst\t4096\tbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n'
+} > "$RE_HF6_HF/resolve/main/packages/x86_64/manifest.tsv"
+re_hf6_out=$(env PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_HF6_CACHE" -c "$RE_CONF" -u "file://$RE_HF6_GL" --bin-url "file://$RE_HF6_HF" sync 2>&1)
+assert_not_contains "$re_hf6_out" "warning" "repoc-extra 6-col HF manifest sync emits no warnings"
+assert_contains "$re_hf6_out" "synced 2 prebuilt binary entries" "repoc-extra 6-col HF manifest syncs 2 entries"
+re_hf6_hdr=$(head -n 1 "$RE_HF6_CACHE/extra-bin-manifest.tsv")
+[ "$re_hf6_hdr" = "$(printf 'pkgname\tpkgver\tpkgrel\tfilename\tsha256')" ] && \
+	pass "repoc-extra normalizes 6-col HF manifest header to 5-col" || \
+	fail "repoc-extra normalizes 6-col HF manifest header to 5-col (got: $re_hf6_hdr)"
+re_hf6_row=$(awk -F '\t' '$1 == "my-cool-pkg" { print $0 }' "$RE_HF6_CACHE/extra-bin-manifest.tsv")
+[ "$re_hf6_row" = "$(printf 'my-cool-pkg\t1.2.3-rc1\t4\tmy-cool-pkg-1.2.3-rc1-4-x86_64.pkg.tar.zst\tbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')" ] && \
+	pass "repoc-extra splits hyphenated pkgname/ver-rel cleanly on last hyphen" || \
+	fail "repoc-extra splits hyphenated pkgname/ver-rel cleanly on last hyphen (got: $re_hf6_row)"
+
+# 4) Corrupt/unexpected manifest.tsv header warns and falls back to extra.db
+RE_BADM_CACHE="$TMP/re-badm-cache"
+RE_BADM_GL="$TMP/re-badm-gl"
+RE_BADM_HF="$TMP/re-badm-hf"
+mkdir -p "$RE_BADM_CACHE" "$RE_BADM_GL/-/raw/main" "$RE_BADM_HF/resolve/main/packages/x86_64"
+cp "$RE_GRP2_GL/-/raw/main/index.tsv" "$RE_BADM_GL/-/raw/main/index.tsv"
+printf 'bogus\theader\tline\n' > "$RE_BADM_HF/resolve/main/packages/x86_64/manifest.tsv"
+cp "$RE_GRP_HF/resolve/main/packages/x86_64/extra.db" "$RE_BADM_HF/resolve/main/packages/x86_64/extra.db"
+re_badm_out=$(env PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_BADM_CACHE" -c "$RE_CONF" -u "file://$RE_BADM_GL" --bin-url "file://$RE_BADM_HF" sync 2>&1)
+assert_contains "$re_badm_out" "falling back to extra.db" "repoc-extra warns and falls back to extra.db on unexpected manifest header"
+[ -f "$RE_BADM_CACHE/extra-bin-manifest.tsv" ] && \
+	pass "repoc-extra extra.db fallback populates cache after unexpected manifest header" || \
+	fail "repoc-extra extra.db fallback populates cache after unexpected manifest header"
+
 printf '\nSummary: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
