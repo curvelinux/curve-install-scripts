@@ -53,9 +53,9 @@ assert_not_contains() {
 
 for tool in curvestrap curve-chroot genfstab curve-boot mkinitramfs sv-enable sv-disable repoc-extra cfdisk; do
 	out=$("$REPO_DIR/$tool" --version)
-	assert_contains "$out" "$tool 0.6.12" "$tool --version"
+	assert_contains "$out" "$tool 0.6.14" "$tool --version"
 	out=$("$REPO_DIR/$tool" -V)
-	assert_contains "$out" "$tool 0.6.12" "$tool -V"
+	assert_contains "$out" "$tool 0.6.14" "$tool -V"
 	out=$("$REPO_DIR/$tool" --help)
 	assert_contains "$out" "usage: $tool" "$tool --help"
 	out=$("$REPO_DIR/$tool" -h)
@@ -1432,14 +1432,6 @@ RE_GRP_GL="$TMP/re-grp-gl"
 RE_GRP_HF="$TMP/re-grp-hf"
 mkdir -p "$RE_GRP_CACHE" "$RE_GRP_GL/-/raw/main" "$RE_GRP_HF/resolve/main/packages/x86_64"
 
-# Build a small extra.db with %GROUPS% for extra.db fallback testing
-RE_GRP_DBWORK="$TMP/re-grp-dbwork"
-mkdir -p "$RE_GRP_DBWORK/alpha-1.0-1" "$RE_GRP_DBWORK/beta-2.0-1" "$RE_GRP_DBWORK/solo-1.0-1"
-printf '%%FILENAME%%\nalpha-1.0-1-x86_64.pkg.tar.zst\n\n%%NAME%%\nalpha\n\n%%VERSION%%\n1.0-1\n\n%%SHA256SUM%%\n1111111111111111111111111111111111111111111111111111111111111111\n\n%%GROUPS%%\ndesktop\ntools\n\n%%DEPENDS%%\nlovelibc\n' > "$RE_GRP_DBWORK/alpha-1.0-1/desc"
-printf '%%FILENAME%%\nbeta-2.0-1-x86_64.pkg.tar.zst\n\n%%NAME%%\nbeta\n\n%%VERSION%%\n2.0-1\n\n%%SHA256SUM%%\n2222222222222222222222222222222222222222222222222222222222222222\n\n%%GROUPS%%\ndesktop\n\n%%DEPENDS%%\nlovelibc\n' > "$RE_GRP_DBWORK/beta-2.0-1/desc"
-printf '%%FILENAME%%\nsolo-1.0-1-x86_64.pkg.tar.zst\n\n%%NAME%%\nsolo\n\n%%VERSION%%\n1.0-1\n\n%%SHA256SUM%%\n3333333333333333333333333333333333333333333333333333333333333333\n\n%%GROUPS%%\ntools\n\n%%DEPENDS%%\nlovelibc\n' > "$RE_GRP_DBWORK/solo-1.0-1/desc"
-tar -cf "$RE_GRP_HF/resolve/main/packages/x86_64/extra.db" -C "$RE_GRP_DBWORK" alpha-1.0-1 beta-2.0-1 solo-1.0-1
-
 # Create dummy binpkgs for install expansion test
 printf 'fake-alpha' > "$RE_GRP_HF/resolve/main/packages/x86_64/alpha-1.0-1-x86_64.pkg.tar.zst"
 printf 'VALID_SIG\n' > "$RE_GRP_HF/resolve/main/packages/x86_64/alpha-1.0-1-x86_64.pkg.tar.zst.sig"
@@ -1447,6 +1439,15 @@ printf 'fake-beta' > "$RE_GRP_HF/resolve/main/packages/x86_64/beta-2.0-1-x86_64.
 printf 'VALID_SIG\n' > "$RE_GRP_HF/resolve/main/packages/x86_64/beta-2.0-1-x86_64.pkg.tar.zst.sig"
 _alpha_sha=$(re_sha "$RE_GRP_HF/resolve/main/packages/x86_64/alpha-1.0-1-x86_64.pkg.tar.zst")
 _beta_sha=$(re_sha "$RE_GRP_HF/resolve/main/packages/x86_64/beta-2.0-1-x86_64.pkg.tar.zst")
+
+# Build a small extra.db with %GROUPS% for extra.db-first and fallback testing
+RE_GRP_DBWORK="$TMP/re-grp-dbwork"
+mkdir -p "$RE_GRP_DBWORK/alpha-1.0-1" "$RE_GRP_DBWORK/beta-2.0-1" "$RE_GRP_DBWORK/solo-1.0-1" "$RE_GRP_DBWORK/tools-0.1-1"
+printf '%%FILENAME%%\nalpha-1.0-1-x86_64.pkg.tar.zst\n\n%%NAME%%\nalpha\n\n%%VERSION%%\n1.0-1\n\n%%SHA256SUM%%\n%s\n\n%%GROUPS%%\ndesktop\ntools\n\n%%DEPENDS%%\nlovelibc\n' "$_alpha_sha" > "$RE_GRP_DBWORK/alpha-1.0-1/desc"
+printf '%%FILENAME%%\nbeta-2.0-1-x86_64.pkg.tar.zst\n\n%%NAME%%\nbeta\n\n%%VERSION%%\n2.0-1\n\n%%SHA256SUM%%\n%s\n\n%%GROUPS%%\ndesktop\n\n%%DEPENDS%%\nlovelibc\n' "$_beta_sha" > "$RE_GRP_DBWORK/beta-2.0-1/desc"
+printf '%%FILENAME%%\nsolo-1.0-1-x86_64.pkg.tar.zst\n\n%%NAME%%\nsolo\n\n%%VERSION%%\n1.0-1\n\n%%SHA256SUM%%\n%s\n\n%%GROUPS%%\ntools\n\n%%DEPENDS%%\nlovelibc\n' "$_beta_sha" > "$RE_GRP_DBWORK/solo-1.0-1/desc"
+printf '%%FILENAME%%\nalpha-1.0-1-x86_64.pkg.tar.zst\n\n%%NAME%%\ntools\n\n%%VERSION%%\n0.1-1\n\n%%SHA256SUM%%\n%s\n\n%%DEPENDS%%\nlovelibc\n' "$_alpha_sha" > "$RE_GRP_DBWORK/tools-0.1-1/desc"
+tar -cf "$RE_GRP_HF/resolve/main/packages/x86_64/extra.db" -C "$RE_GRP_DBWORK" alpha-1.0-1 beta-2.0-1 solo-1.0-1 tools-0.1-1
 
 # 1) 7-column index.tsv with groups column
 {
@@ -1562,7 +1563,7 @@ re_hf6_row=$(awk -F '\t' '$1 == "my-cool-pkg" { print $0 }' "$RE_HF6_CACHE/extra
 	pass "repoc-extra splits hyphenated pkgname/ver-rel cleanly on last hyphen" || \
 	fail "repoc-extra splits hyphenated pkgname/ver-rel cleanly on last hyphen (got: $re_hf6_row)"
 
-# 4) Corrupt/unexpected manifest.tsv header warns and falls back to extra.db
+# 4) Corrupt/unexpected manifest.tsv is ignored when valid extra.db is present (extra.db preferred first)
 RE_BADM_CACHE="$TMP/re-badm-cache"
 RE_BADM_GL="$TMP/re-badm-gl"
 RE_BADM_HF="$TMP/re-badm-hf"
@@ -1572,10 +1573,151 @@ printf 'bogus\theader\tline\n' > "$RE_BADM_HF/resolve/main/packages/x86_64/manif
 cp "$RE_GRP_HF/resolve/main/packages/x86_64/extra.db" "$RE_BADM_HF/resolve/main/packages/x86_64/extra.db"
 re_badm_out=$(env PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
 	"$REPO_DIR/repoc-extra" -C "$RE_BADM_CACHE" -c "$RE_CONF" -u "file://$RE_BADM_GL" --bin-url "file://$RE_BADM_HF" sync 2>&1)
-assert_contains "$re_badm_out" "falling back to extra.db" "repoc-extra warns and falls back to extra.db on unexpected manifest header"
+assert_not_contains "$re_badm_out" "warning" "repoc-extra prefers valid extra.db over corrupt manifest.tsv with zero warnings"
 [ -f "$RE_BADM_CACHE/extra-bin-manifest.tsv" ] && \
-	pass "repoc-extra extra.db fallback populates cache after unexpected manifest header" || \
-	fail "repoc-extra extra.db fallback populates cache after unexpected manifest header"
+	pass "repoc-extra populates cache from extra.db when corrupt manifest.tsv exists" || \
+	fail "repoc-extra populates cache from extra.db when corrupt manifest.tsv exists"
+re_badm_hdr=$(head -n 1 "$RE_BADM_CACHE/extra-bin-manifest.tsv")
+[ "$re_badm_hdr" = "$(printf 'pkgname\tpkgver\tpkgrel\tfilename\tsha256\tdepends\tprovides\tgroups')" ] && \
+	pass "repoc-extra extra.db cache preserves full 8-column header (depends/provides/groups)" || \
+	fail "repoc-extra extra.db cache preserves full 8-column header (got: $re_badm_hdr)"
+
+# 5) Regression: fetch_recipe fetches multi-line and $pkgname-expanded local source= files BEFORE repoc-build --printsrcinfo
+RE_LOC_CACHE="$TMP/re-loc-cache"
+RE_LOC_GL="$TMP/re-loc-gl"
+RE_LOC_HF="$TMP/re-loc-hf"
+RE_LOC_BIN="$TMP/re-loc-bin"
+mkdir -p "$RE_LOC_CACHE" "$RE_LOC_GL/-/raw/main/rav1e-test" "$RE_LOC_GL/-/raw/main/fuse3-test" \
+	"$RE_LOC_HF/resolve/main/packages/x86_64" "$RE_LOC_BIN"
+
+cat > "$RE_LOC_GL/-/raw/main/rav1e-test/PKGBUILD" <<'EOF'
+pkgname=rav1e-test
+pkgver=0.8.1
+pkgrel=3
+pkgdesc='Multi-line local source test'
+arch='x86_64'
+license='BSD-2-Clause'
+depends='lovelibc'
+source="rav1e-test-$pkgver.tar.gz::https://example.invalid/rav1e-test-$pkgver.tar.gz
+	Cargo.lock
+	$pkgname-$pkgver.h"
+sha256sums='0000 1111 2222'
+package() { :; }
+EOF
+printf 'cargo-lock-content\n' > "$RE_LOC_GL/-/raw/main/rav1e-test/Cargo.lock"
+printf '/* header */\n' > "$RE_LOC_GL/-/raw/main/rav1e-test/rav1e-test-0.8.1.h"
+
+cat > "$RE_LOC_GL/-/raw/main/fuse3-test/PKGBUILD" <<'EOF'
+pkgname=fuse3-test
+pkgver=3.17.4
+pkgrel=2
+pkgdesc='Leading newline local patch test'
+arch='x86_64'
+license='LGPL-2.1-only'
+depends='lovelibc'
+source="
+	https://example.invalid/fuse-$pkgver.tar.gz
+	${pkgname}-fix.patch
+"
+sha256sums='0000 1111'
+package() { :; }
+EOF
+printf 'diff --git a/a b/a\n' > "$RE_LOC_GL/-/raw/main/fuse3-test/fuse3-test-fix.patch"
+
+{
+	printf 'pkgbase\tpkgver\tpkgrel\tlicense\tpath\tpkgbuild_sha256\tgroups\n'
+	printf 'rav1e-test\t0.8.1\t3\tBSD-2-Clause\trav1e-test/PKGBUILD\t%s\t\n' "$(re_sha "$RE_LOC_GL/-/raw/main/rav1e-test/PKGBUILD")"
+	printf 'fuse3-test\t3.17.4\t2\tLGPL-2.1-only\tfuse3-test/PKGBUILD\t%s\t\n' "$(re_sha "$RE_LOC_GL/-/raw/main/fuse3-test/PKGBUILD")"
+} > "$RE_LOC_GL/-/raw/main/index.tsv"
+
+# Strict mock repoc-build that FAILS --printsrcinfo if any local source file is missing from -D dir.
+cat > "$RE_LOC_BIN/repoc-build" <<'EOF'
+#!/bin/sh
+rdir=""
+mode=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-D) rdir=$2; shift 2 ;;
+	--printsrcinfo) mode="srcinfo"; shift ;;
+	--config|-b) shift 2 ;;
+	*) shift ;;
+	esac
+done
+[ "$mode" = "srcinfo" ] || exit 0
+case "$rdir" in
+*rav1e-test)
+	if [ ! -f "$rdir/Cargo.lock" ] || [ ! -f "$rdir/rav1e-test-0.8.1.h" ]; then
+		echo "source: missing local file in $rdir" >&2
+		exit 1
+	fi
+	printf 'pkgbase = rav1e-test\npkgver = 0.8.1\npkgrel = 3\npkgdesc = Multi-line local source test\n\tdepends = lovelibc\n'
+	;;
+*fuse3-test)
+	if [ ! -f "$rdir/fuse3-test-fix.patch" ]; then
+		echo "source: missing local file in $rdir" >&2
+		exit 1
+	fi
+	printf 'pkgbase = fuse3-test\npkgver = 3.17.4\npkgrel = 2\npkgdesc = Leading newline local patch test\n\tdepends = lovelibc\n'
+	;;
+*)
+	exit 1
+	;;
+esac
+EOF
+chmod +x "$RE_LOC_BIN/repoc-build"
+
+env PATH="$RE_LOC_BIN:$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_LOC_CACHE" -c "$RE_CONF" -u "file://$RE_LOC_GL" --bin-url "file://$RE_LOC_HF" sync >/dev/null 2>&1
+
+re_loc_rav=$(env PATH="$RE_LOC_BIN:$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_LOC_CACHE" -c "$RE_CONF" -u "file://$RE_LOC_GL" --bin-url "file://$RE_LOC_HF" info rav1e-test 2>&1)
+assert_contains "$re_loc_rav" "Multi-line local source test" "repoc-extra info rav1e-test fetches local sources before --printsrcinfo"
+[ -f "$RE_LOC_CACHE/extra/rav1e-test/Cargo.lock" ] && [ -f "$RE_LOC_CACHE/extra/rav1e-test/rav1e-test-0.8.1.h" ] && \
+	pass "repoc-extra fetches Cargo.lock and \$pkgname-\$pkgver.h into recipe dir" || \
+	fail "repoc-extra fetches Cargo.lock and \$pkgname-\$pkgver.h into recipe dir"
+
+re_loc_fuse=$(env PATH="$RE_LOC_BIN:$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_LOC_CACHE" -c "$RE_CONF" -u "file://$RE_LOC_GL" --bin-url "file://$RE_LOC_HF" info fuse3-test 2>&1)
+assert_contains "$re_loc_fuse" "Leading newline local patch test" "repoc-extra info fuse3-test fetches local patch before --printsrcinfo"
+[ -f "$RE_LOC_CACHE/extra/fuse3-test/fuse3-test-fix.patch" ] && \
+	pass "repoc-extra fetches \${pkgname}-fix.patch into recipe dir" || \
+	fail "repoc-extra fetches \${pkgname}-fix.patch into recipe dir"
+
+# 6) Regression: extra.db preferred over 6-col manifest.tsv and resolves transitive deps/provides with ZERO PKGBUILD fetches
+RE_DBP_CACHE="$TMP/re-dbp-cache"
+RE_DBP_GL="$TMP/re-dbp-gl"
+RE_DBP_HF="$TMP/re-dbp-hf"
+RE_DBP_DBW="$TMP/re-dbp-dbw"
+mkdir -p "$RE_DBP_CACHE" "$RE_DBP_GL/-/raw/main" "$RE_DBP_HF/resolve/main/packages/x86_64" \
+	"$RE_DBP_DBW/app-1.0-1" "$RE_DBP_DBW/libfoo-2.0-1" "$RE_DBP_DBW/dataonly-1.0-1"
+
+printf '%%FILENAME%%\napp-1.0-1-x86_64.pkg.tar.zst\n\n%%NAME%%\napp\n\n%%VERSION%%\n1.0-1\n\n%%SHA256SUM%%\n1111111111111111111111111111111111111111111111111111111111111111\n\n%%GROUPS%%\nmygrp\n\n%%DEPENDS%%\nlovelibc\nvirtual-foo\ndataonly\n' > "$RE_DBP_DBW/app-1.0-1/desc"
+printf '%%FILENAME%%\nlibfoo-2.0-1-x86_64.pkg.tar.zst\n\n%%NAME%%\nlibfoo\n\n%%VERSION%%\n2.0-1\n\n%%SHA256SUM%%\n2222222222222222222222222222222222222222222222222222222222222222\n\n%%PROVIDES%%\nvirtual-foo=2.0\n\n%%DEPENDS%%\nlovelibc\n' > "$RE_DBP_DBW/libfoo-2.0-1/desc"
+printf '%%FILENAME%%\ndataonly-1.0-1-any.pkg.tar.zst\n\n%%NAME%%\ndataonly\n\n%%VERSION%%\n1.0-1\n\n%%SHA256SUM%%\n3333333333333333333333333333333333333333333333333333333333333333\n' > "$RE_DBP_DBW/dataonly-1.0-1/desc"
+tar -cf "$RE_DBP_HF/resolve/main/packages/x86_64/extra.db" -C "$RE_DBP_DBW" app-1.0-1 libfoo-2.0-1 dataonly-1.0-1
+
+# Also place a 6-col HF manifest.tsv (without depends/provides/groups) to prove extra.db wins.
+{
+	printf 'pkgname\tpkgver\tarch\tfilename\tsize\tsha256\n'
+	printf 'app\t1.0-1\tx86_64\tapp-1.0-1-x86_64.pkg.tar.zst\t100\t1111111111111111111111111111111111111111111111111111111111111111\n'
+	printf 'libfoo\t2.0-1\tx86_64\tlibfoo-2.0-1-x86_64.pkg.tar.zst\t100\t2222222222222222222222222222222222222222222222222222222222222222\n'
+	printf 'dataonly\t1.0-1\tany\tdataonly-1.0-1-any.pkg.tar.zst\t100\t3333333333333333333333333333333333333333333333333333333333333333\n'
+} > "$RE_DBP_HF/resolve/main/packages/x86_64/manifest.tsv"
+
+# Notice: NO PKGBUILDs exist under $RE_DBP_GL/-/raw/main/ at all!
+{
+	printf 'pkgbase\tpkgver\tpkgrel\tlicense\tpath\tpkgbuild_sha256\tgroups\n'
+	printf 'app\t1.0\t1\tMIT\tapp/PKGBUILD\t0000\tmygrp\n'
+	printf 'libfoo\t2.0\t1\tMIT\tlibfoo/PKGBUILD\t0000\t\n'
+	printf 'dataonly\t1.0\t1\tMIT\tdataonly/PKGBUILD\t0000\t\n'
+} > "$RE_DBP_GL/-/raw/main/index.tsv"
+
+env PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_DBP_CACHE" -c "$RE_CONF" -u "file://$RE_DBP_GL" --bin-url "file://$RE_DBP_HF" sync >/dev/null 2>&1
+re_dbp_inst=$(printf 'n\n' | env PATH="$RE_BIN:$PATH" REPOC_EXTRA_SUDO=none \
+	"$REPO_DIR/repoc-extra" -C "$RE_DBP_CACHE" -c "$RE_CONF" -u "file://$RE_DBP_GL" --bin-url "file://$RE_DBP_HF" install mygrp 2>&1 || true)
+assert_contains "$re_dbp_inst" "Prebuilt extra-bin packages (3): libfoo-2.0-1 dataonly-1.0-1 app-1.0-1" \
+	"repoc-extra resolves transitive deps + virtual provides + zero-dep pkgs purely from extra.db without fetching PKGBUILDs"
 
 printf '\nSummary: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
